@@ -3,7 +3,22 @@ export type UploadResponse = {
   status: string;
   num_chunks: number;
   deduplicated: boolean;
+  job_id?: string | null;
+  stage?: string | null;
+  progress_percent?: number | null;
+  error?: string | null;
   chat?: BackendChatSession;
+};
+
+export type UploadStatusResponse = {
+  document_id: string;
+  status: string;
+  stage?: string | null;
+  progress_percent?: number | null;
+  num_chunks?: number | null;
+  deduplicated?: boolean;
+  job_id?: string | null;
+  error?: string | null;
 };
 
 export type QuerySource = {

@@ -10,6 +10,7 @@ import type {
   QueryResponse,
   UiError,
   UploadResponse,
+  UploadStatusResponse,
 } from "./types";
 
 type ErrorPayload = {
@@ -59,6 +60,11 @@ export function RagWorkspace() {
     chats.find((chat) => chat.id === activeChatId) ??
     chats.find((chat) => chat.documentId === uploadResult?.document_id) ??
     null;
+  const processingChatKey = chats
+    .filter((chat) => ["queued", "processing"].includes(chat.status))
+    .map((chat) => `${chat.id}:${chat.status}:${chat.numChunks}`)
+    .sort()
+    .join("|");
 
   useEffect(() => {
     let isMounted = true;
@@ -129,6 +135,106 @@ export function RagWorkspace() {
       isMounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    const processingChats = chats.filter((chat) =>
+      ["queued", "processing"].includes(chat.status),
+    );
+
+    if (processingChats.length === 0) {
+      return;
+    }
+
+    let isCancelled = false;
+
+    const pollStatuses = async () => {
+      for (const chat of processingChats) {
+        try {
+          const response = await fetch(`/api/ingest/${chat.documentId}/status`, {
+            cache: "no-store",
+          });
+          const payload = (await response.json()) as UploadStatusResponse & ErrorPayload;
+
+          if (!response.ok || isCancelled) {
+            continue;
+          }
+
+          if (typeof payload.status === "string") {
+            setChats((currentChats) =>
+              currentChats.map((currentChat) => {
+                if (currentChat.id !== chat.id) {
+                  return currentChat;
+                }
+
+                const nextNumChunks = payload.num_chunks ?? currentChat.numChunks;
+                if (
+                  currentChat.status === payload.status &&
+                  currentChat.numChunks === nextNumChunks
+                ) {
+                  return currentChat;
+                }
+
+                return {
+                  ...currentChat,
+                  status: payload.status,
+                  numChunks: nextNumChunks,
+                };
+              }),
+            );
+
+            setUploadResult((current) =>
+              current?.document_id === chat.documentId
+                ? (() => {
+                    const nextNumChunks = payload.num_chunks ?? current.num_chunks;
+                    if (
+                      current.status === payload.status &&
+                      current.num_chunks === nextNumChunks
+                    ) {
+                      return current;
+                    }
+                    return {
+                      ...current,
+                      status: payload.status,
+                      num_chunks: nextNumChunks,
+                    };
+                  })()
+                : current,
+            );
+          }
+
+          if (["completed", "failed"].includes(payload.status)) {
+            const chatResponse = await fetch(`/api/chats/${chat.id}`, {
+              cache: "no-store",
+            });
+            const chatPayload = (await chatResponse.json()) as BackendChatSession & ErrorPayload;
+            if (!chatResponse.ok || isCancelled) {
+              continue;
+            }
+            const refreshedChat = mapBackendChat(chatPayload);
+            setChats((currentChats) =>
+              currentChats.map((currentChat) =>
+                currentChat.id === refreshedChat.id ? refreshedChat : currentChat,
+              ),
+            );
+          }
+        } catch {
+          if (isCancelled) {
+            return;
+          }
+        }
+      }
+    };
+
+    void pollStatuses();
+    const intervalId = window.setInterval(() => {
+      void pollStatuses();
+    }, 2000);
+
+    return () => {
+      isCancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [processingChatKey]);
 
   const handleFileChange = (nextFile: File | null) => {
     setFile(nextFile);
@@ -228,6 +334,14 @@ export function RagWorkspace() {
   const handleQuery = async () => {
     if (!activeChat) {
       setError({ scope: "query", message: "Upload and select a document chat first." });
+      return;
+    }
+
+    if (activeChat.status !== "completed") {
+      setError({
+        scope: "query",
+        message: "This document is still processing. Please wait for ingestion to complete.",
+      });
       return;
     }
 
